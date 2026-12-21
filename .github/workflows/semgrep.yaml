@@ -1,0 +1,50 @@
+name: Semgrep
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan Python
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+
+      - name: Scan with Semgrep
+        id: semgrep
+        run: semgrep scan --config p/python --metrics off --error --text --json-output=semgrep-results.json .
+
+      - name: Publish scan summary
+        if: always() && steps.semgrep.outcome != 'skipped'
+        env:
+          SEMGREP_OUTCOME: ${{ steps.semgrep.outcome }}
+        run: |
+          test -s semgrep-results.json
+          jq -r '
+            def cell: (. // "-") | tostring | gsub("[\r\n]+"; " ") | gsub("\\|"; "\\|");
+            if (.results | type) != "array" then error("Semgrep report is missing results") else . end |
+            "## Semgrep source scan\n",
+            "| Severity | File | Line | Rule | Message |",
+            "| --- | --- | --- | --- | --- |",
+            (
+              [.results[] |
+                [.extra.severity, .path, .start.line, .check_id, .extra.message] |
+                map(cell) | "| " + join(" | ") + " |"
+              ] |
+              if length > 0 then .[]
+              elif env.SEMGREP_OUTCOME == "failure" then "| Scan failed; check the logs | | | | |"
+              else "| No findings | | | | |" end
+            )
+          ' semgrep-results.json >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,50 @@
+name: Trivy
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan container image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+
+      - name: Build container image
+        run: docker build --pull --tag projects-api:trivy .
+
+      - name: Scan container image
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: projects-api:trivy
+          scanners: vuln
+          format: json
+          output: trivy-results.json
+
+      - name: Publish scan summary
+        run: |
+          trivy convert --format table --scanners vuln trivy-results.json
+          jq -r '
+            def cell: (. // "-") | tostring | gsub("[\r\n]+"; " ") | gsub("\\|"; "\\|");
+            "## Trivy image vulnerability scan\n",
+            "| Target | Package | Vulnerability | Severity | Installed | Fixed |",
+            "| --- | --- | --- | --- | --- | --- |",
+            (
+              [.Results[]? as $result | $result.Vulnerabilities[]? |
+                [$result.Target, .PkgName, .VulnerabilityID, .Severity, .InstalledVersion, .FixedVersion] |
+                map(cell) | "| " + join(" | ") + " |"
+              ] |
+              if length == 0 then "| No vulnerabilities found | | | | | |" else .[] end
+            )
+          ' trivy-results.json >> "$GITHUB_STEP_SUMMARY"

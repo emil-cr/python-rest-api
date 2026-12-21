@@ -1,6 +1,6 @@
-# Tasks API
+# Projects API
 
-A FastAPI starter backed by PostgreSQL. Tasks persist in a Podman volume.
+A FastAPI starter backed by PostgreSQL. projects persist in a Podman volume.
 
 ## Run
 
@@ -15,18 +15,18 @@ $bytes = New-Object byte[] 32
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
 $password = [Convert]::ToBase64String($bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=')
-$envFile = "POSTGRES_USER=tasks`nPOSTGRES_PASSWORD=$password`nPOSTGRES_DB=tasks`nDATABASE_URL=postgresql://tasks:${password}@127.0.0.1:54329/tasks`n"
+$envFile = projectsPOSTGRES_USER=projects`nPOSTGRES_PASSWORD=$password`nPOSTGRES_DB=tasks`nDATABASE_URL=postgresql://projects:${password}@127.0.0.1:54329/projects`n"
 [System.IO.File]::WriteAllText((Join-Path (Get-Location) '.env'), $envFile, (New-Object System.Text.UTF8Encoding $false))
 ```
 
 Start PostgreSQL once:
 
 ```powershell
-podman run -d --name tasks-api-postgres --env-file .env -p 127.0.0.1:54329:5432 -v tasks-api-postgres-data:/var/lib/postgresql/data docker.io/library/postgres:17-alpine
+podman run -d --name projects-api-postgres --env-file .env -p 127.0.0.1:54329:5432 -v projects-api-postgres-data:/var/lib/postgresql/data docker.io/library/postgres:17-alpine
 ```
 
-For subsequent starts, run `podman start tasks-api-postgres`. Wait for
-`podman exec tasks-api-postgres pg_isready -U tasks -d tasks` to report ready.
+For subsequent starts, run `podman start projects-api-postgres`. Wait for
+`podman exec projects-api-postgres pg_isready -U projects -d projects` to report ready.
 Preserve `.env` and the volume together: changing the password in `.env`
 does not update an existing database.
 
@@ -52,7 +52,7 @@ http://127.0.0.1:8000/openapi.json.
 Build the image using Podman (or replace `podman` with `docker`):
 
 ```powershell
-podman build --pull --no-cache -t tasks-api .
+podman build --pull --no-cache -t projects-api .
 ```
 
 The image uses Python 3.13 on Alpine Linux. Rebuild regularly to pick up
@@ -62,19 +62,19 @@ Attach the running PostgreSQL container from the setup above to a shared
 network, then run the API on that network:
 
 ```powershell
-podman network create tasks-api-net
-podman network connect tasks-api-net tasks-api-postgres
+podman network create projects-api-net
+podman network connect projects-api-net projects-api-postgres
 ```
 
 Set `DATABASE_URL` in the current terminal to a PostgreSQL connection URL using
-the database credentials, with `tasks-api-postgres:5432` as the host and port.
+the database credentials, with `projects-api-postgres:5432` as the host and port.
 For example, the URL has the form
-`postgresql://tasks:<password>@tasks-api-postgres:5432/tasks`. URL-encode any
+`postgresql://projects:<password>@projects-api-postgres:5432/projects`. URL-encode any
 special characters in the credentials. Do not use `127.0.0.1` inside the API
 container: it refers to the API container itself.
 
 ```powershell
-podman run --rm --name tasks-api --network tasks-api-net -p 127.0.0.1:8001:8000 -e DATABASE_URL tasks-api
+podman run --rm --name projects-api --network projects-api-net -p 127.0.0.1:8001:8000 -e DATABASE_URL projects-api
 ```
 
 Set the environment variable before running this command; `-e DATABASE_URL`
@@ -284,3 +284,9 @@ python -m ruff format --check .
 
 Run `python -m ruff format .` to format the code, or
 `python -m ruff check --fix .` to apply supported lint fixes.
+
+GitHub Actions also runs Semgrep's Python rules on pushes and pull requests to
+`main`. Findings appear in the workflow logs and run summary, and cause the scan
+to fail.
+It also builds the container image and reports Trivy vulnerability findings in
+the workflow logs and run summary without failing solely because findings exist.
