@@ -1,0 +1,17 @@
+*
+!Dockerfile
+!pyproject.toml
+!main.py
+!database/
+database/*
+!database/*.py
+!endpoints/
+endpoints/*
+!endpoints/*.py
+!services/
+services/*
+!services/*.py
+!migrations/
+migrations/*
+!migrations/__init__.py
+!migrations/*.sql
