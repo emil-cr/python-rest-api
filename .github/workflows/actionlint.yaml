@@ -1,0 +1,41 @@
+name: Check workflows
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+
+      - name: Check workflows
+        id: actionlint
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo \
+            rhysd/actionlint:latest -format '{{json .}}' > actionlint-results.json
+
+      - name: Publish lint summary
+        if: always() && steps.actionlint.outcome != 'skipped'
+        env:
+          ACTIONLINT_OUTCOME: ${{ steps.actionlint.outcome }}
+        run: |
+          test -s actionlint-results.json || { echo "actionlint did not produce a report" >&2; exit 1; }
+          jq -r '
+            def cell: (. // "-") | tostring | gsub("[\r\n]+"; " ") | gsub("\\|"; "\\|");
+            if type != "array" then error("Invalid actionlint report") else . end |
+            "## GitHub Actions workflow lint\n",
+            "| File | Line | Column | Rule | Message |",
+            "| --- | --- | --- | --- | --- |",
+            (
+              [.[] | [.filepath, .line, .column, .kind, .message] |
+                map(cell) | "| " + join(" | ") + " |"
+              ] |
+              if length > 0 then .[]
+              elif env.ACTIONLINT_OUTCOME == "failure" then "| Lint failed; check the logs | | | | |"
+              else "| No findings | | | | |" end
+            )
+          ' actionlint-results.json | tee -a "$GITHUB_STEP_SUMMARY"

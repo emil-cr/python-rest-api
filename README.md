@@ -290,3 +290,5 @@ GitHub Actions also runs Semgrep's Python rules on pushes and pull requests to
 to fail.
 It also builds the container image and reports Trivy vulnerability findings in
 the workflow logs and run summary without failing solely because findings exist.
+GitHub Actions workflow files are checked with actionlint on pushes and pull
+requests; findings appear in the workflow logs and run summary.
