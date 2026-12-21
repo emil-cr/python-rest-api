@@ -1,0 +1,286 @@
+# Tasks API
+
+A FastAPI starter backed by PostgreSQL. Tasks persist in a Podman volume.
+
+## Run
+
+Requires Python 3.10 or later and a running Podman machine.
+
+Create a local `.env` file if one does not already exist. Keep it private: it
+contains the database password and is excluded from Git.
+
+```powershell
+if (Test-Path .env) { throw ".env already exists; preserve your existing credentials" }
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+$password = [Convert]::ToBase64String($bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=')
+$envFile = "POSTGRES_USER=tasks`nPOSTGRES_PASSWORD=$password`nPOSTGRES_DB=tasks`nDATABASE_URL=postgresql://tasks:${password}@127.0.0.1:54329/tasks`n"
+[System.IO.File]::WriteAllText((Join-Path (Get-Location) '.env'), $envFile, (New-Object System.Text.UTF8Encoding $false))
+```
+
+Start PostgreSQL once:
+
+```powershell
+podman run -d --name tasks-api-postgres --env-file .env -p 127.0.0.1:54329:5432 -v tasks-api-postgres-data:/var/lib/postgresql/data docker.io/library/postgres:17-alpine
+```
+
+For subsequent starts, run `podman start tasks-api-postgres`. Wait for
+`podman exec tasks-api-postgres pg_isready -U tasks -d tasks` to report ready.
+Preserve `.env` and the volume together: changing the password in `.env`
+does not update an existing database.
+
+Install and start the API:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e .
+python -m uvicorn main:app --reload
+```
+
+The app loads `DATABASE_URL` from `.env` (an existing environment variable takes
+precedence) and applies database migrations at startup. If port 8000 is
+already in use, pass `--port 8001` to Uvicorn and adjust the URLs below.
+
+Open http://127.0.0.1:8000/docs for Swagger UI, where you can explore and try
+the API. FastAPI also serves the OpenAPI schema at
+http://127.0.0.1:8000/openapi.json.
+
+## Run the API in a container
+
+Build the image using Podman (or replace `podman` with `docker`):
+
+```powershell
+podman build --pull --no-cache -t tasks-api .
+```
+
+The image uses Python 3.13 on Alpine Linux. Rebuild regularly to pick up
+base-image and operating-system security updates.
+
+Attach the running PostgreSQL container from the setup above to a shared
+network, then run the API on that network:
+
+```powershell
+podman network create tasks-api-net
+podman network connect tasks-api-net tasks-api-postgres
+```
+
+Set `DATABASE_URL` in the current terminal to a PostgreSQL connection URL using
+the database credentials, with `tasks-api-postgres:5432` as the host and port.
+For example, the URL has the form
+`postgresql://tasks:<password>@tasks-api-postgres:5432/tasks`. URL-encode any
+special characters in the credentials. Do not use `127.0.0.1` inside the API
+container: it refers to the API container itself.
+
+```powershell
+podman run --rm --name tasks-api --network tasks-api-net -p 127.0.0.1:8001:8000 -e DATABASE_URL tasks-api
+```
+
+Set the environment variable before running this command; `-e DATABASE_URL`
+passes its value without placing the password in the command. The API applies
+migrations at startup. Open http://127.0.0.1:8001/docs after it starts.
+
+## Endpoints
+
+Requests and responses use JSON except successful deletes, which return no body.
+IDs are generated integers; list responses are ordered by ID. Examples below use
+ID `1` for illustration; use the ID returned by your API.
+
+### Projects
+
+| Method and path | Description | Success | Other responses |
+| --- | --- | --- | --- |
+| `GET /projects` | List projects | `200` with an array | |
+| `POST /projects` | Create a project | `201` with the project | `409` name exists; `422` invalid body |
+| `GET /projects/{project-id}` | Get a project | `200` with the project | `404` not found; `422` invalid ID |
+| `PUT /projects/{project-id}` | Update the project | `200` with the project | `404` not found; `409` name exists; `422` invalid input |
+| `DELETE /projects/{project-id}` | Delete an empty project | `204` | `404` not found; `409` has tasks, sprints, or stories; `422` invalid ID |
+
+Both `POST` and `PUT` require a unique name of 1–200 characters. Names are
+compared exactly and case-sensitively; they are not trimmed or normalized.
+Reusing a project's own name on `PUT` is allowed.
+`POST` also requires a description of 1–2,000 characters. `PUT` accepts an
+optional description of the same length and preserves the existing description
+when omitted. Existing projects without descriptions return `null` until updated.
+
+```json
+{"name": "My project", "description": "A project for tracking work"}
+```
+
+An example response is
+`{"id": 1, "name": "My project", "description": "A project for tracking work"}`.
+Reassign or delete all tasks, sprints, and stories before deleting their project. A
+duplicate name returns status `409`
+with `{"detail": "Project name already exists"}`.
+
+### Tasks
+
+| Method and path | Description | Success | Other responses |
+| --- | --- | --- | --- |
+| `GET /tasks` | List tasks | `200` with an array | |
+| `POST /tasks` | Create a task | `201` with the task | `404` project not found; `422` invalid body |
+| `GET /tasks/{task-id}` | Get a task | `200` with the task | `404` not found; `422` invalid ID |
+| `PUT /tasks/{task-id}` | Replace a task | `200` with the task | `404` task or project not found; `422` invalid input |
+| `DELETE /tasks/{task-id}` | Delete a task | `204` | `404` not found; `422` invalid ID |
+
+Both `POST` and `PUT` require a title of 1–200 characters and a positive
+`project_id` referencing an existing project. `completed` defaults to `false`;
+omitting it on `PUT` resets it to `false`.
+
+```json
+{"title": "Write tests", "project_id": 1, "completed": false}
+```
+
+An example response is
+`{"id": 1, "title": "Write tests", "project_id": 1, "completed": false}`.
+
+### Sprints
+
+| Method and path | Description | Success | Other responses |
+| --- | --- | --- | --- |
+| `GET /sprints` | List sprints | `200` with an array | |
+| `POST /sprints` | Create a sprint | `201` with the sprint | `404` project not found; `409` another sprint is active; `422` invalid input |
+| `GET /sprints/{sprint-id}` | Get a sprint | `200` with the sprint | `404` not found; `422` invalid ID |
+| `PUT /sprints/{sprint-id}` | Update a sprint | `200` with the sprint | `404` sprint or project not found; `409` another sprint is active or this sprint has stories; `422` invalid input |
+| `DELETE /sprints/{sprint-id}` | Delete an empty sprint | `204` | `404` not found; `409` has stories; `422` invalid ID |
+
+`POST` and `PUT` require a name of 1–200 characters, `start_date` as an ISO date,
+and a positive `project_id` for an existing project. `end_date` is generated
+13 days after the start date. State is `New`, `active`, or `closed`; it defaults
+to `New` on `POST` and is preserved when omitted on `PUT`. Only one sprint can
+be active at a time; trying to activate another returns `409` without closing
+the current sprint. A sprint with stories cannot be deleted or moved to another
+project until its stories are reassigned or unassigned.
+
+```json
+{"name": "Sprint 1", "start_date": "2027-01-05", "project_id": 1, "state": "New"}
+```
+
+An example response is
+`{"id": 1, "name": "Sprint 1", "start_date": "2027-01-05", "end_date": "2027-01-18", "state": "New", "project_id": 1}`.
+
+### Stories
+
+| Method and path | Description | Success | Other responses |
+| --- | --- | --- | --- |
+| `GET /stories` | List stories | `200` with an array | |
+| `POST /stories` | Create a story | `201` with the story | `404` project or sprint not found; `422` invalid input |
+| `GET /stories/{story-id}` | Get a story | `200` with the story | `404` not found; `422` invalid ID |
+| `PUT /stories/{story-id}` | Update a story | `200` with the story | `404` story, project, or sprint not found; `422` invalid input |
+| `DELETE /stories/{story-id}` | Delete a story | `204` | `404` not found; `422` invalid ID |
+
+`POST` and `PUT` require a name of 1–200 characters, a nonempty `description`,
+and a positive `project_id` for an existing project. `status` is `New`,
+`In preparation`, `Development`, `Test`, `Completed`, or `Closed`. It defaults
+to `New` on `POST`. `sprint_id` and `story_points` are optional; points must be
+an integer of `1`, `2`, `3`, `5`, `8`, `13`, or `20`. An assigned sprint must
+belong to the same project. A missing sprint or one belonging to another project
+returns `404` with `{"detail": "Sprint not found in project"}`.
+
+On `PUT`, omitted `status`, `sprint_id`, and `story_points` are preserved.
+Explicit `null` clears `sprint_id` or `story_points`; `status` cannot be null.
+To move an assigned story to another project, also clear its sprint or supply
+a sprint belonging to the new project.
+
+```json
+{"name": "Add validation", "description": "Validate project input.", "project_id": 1, "sprint_id": 1, "story_points": 3}
+```
+
+An example response is
+`{"id": 1, "name": "Add validation", "description": "Validate project input.", "status": "New", "project_id": 1, "sprint_id": 1, "story_points": 3}`.
+
+For missing resources, `404` responses contain a `detail` message such as
+`{"detail": "Task not found"}`. A project with tasks returns
+`{"detail": "Project has assigned tasks"}` with status `409`. Invalid request
+data returns FastAPI's `422` validation error with a `detail` array. A project
+with sprints returns `{"detail": "Project has assigned sprints"}` with `409`.
+A project with stories returns `{"detail": "Project has assigned stories"}` with `409`.
+
+The application separates HTTP routes (`endpoints/`), business logic (`services/`),
+and PostgreSQL access (`database/`), with one file per resource. Shared
+connection setup is in `database/connection.py`;
+the application entry point (`main.py`) registers the routers and exception
+handlers.
+
+## Database migrations
+
+Add SQL files to `migrations`, using ordered names such as
+`0015_add_example.sql`. On API startup, pending files run in filename order
+inside a transaction. The `schema_migrations` table records applied files, and
+a database lock prevents concurrent application instances from running them
+simultaneously. A failure rolls back the pending migrations and stops startup.
+
+Each migration contains one SQL statement. Migrations `0001` through `0006`
+create the tables and indexes; `0007` and `0008` seed a "Default project" and
+three sample tasks. `0009` creates or reuses the `Python rest api` project;
+`0010` seeds its sprints with randomly shuffled beer names. `0011` and `0012`
+add the stories table and its sprint relationship. `0013` restricts story points;
+`0014` seeds stories for sprints that do not already have any.
+Deleted sample tasks, sprints, and stories are not recreated on later starts.
+
+The sprint seed starts on November 3, 2026 and includes each two-week sprint
+starting through March 31, 2027. End dates are generated as 13 days after the
+start date, inclusive; the last seeded sprint ends on April 5, 2027. States
+(`New`, `active`, or `closed`) are set using the database's current date when
+the migration runs. They do not advance automatically afterward. At most one
+sprint may be `active`.
+Each sprint must belong to one project, and projects with sprints cannot be
+deleted until those sprints are reassigned or deleted.
+
+Stories have a name, description, project, optional sprint, optional story points
+(`1`, `2`, `3`, `5`, `8`, `13`, or `20`), and a status: `New`, `In preparation`, `Development`,
+`Test`, `Completed`, or `Closed`. Status defaults to `New`. An assigned sprint
+must belong to the same project, and a sprint with assigned stories cannot be
+deleted until the stories are reassigned or unassigned.
+
+The story seed assigns exactly 50 points per empty sprint using randomly selected
+allowed point values. Stories before the active sprint are `Closed`, stories in
+it are `Development`, and later stories are `New`. If there is no active sprint,
+the seed uses each sprint's stored state (`closed` or `New`) instead. Existing
+stories and any sprint that already contains stories are left unchanged. The
+seed runs once and does not automatically add stories to future sprints.
+
+Migration `0013` fails if existing story points are outside the allowed set.
+Correct those values or set them to `NULL` before applying it.
+
+These consolidated migrations are for fresh databases. Databases using the
+previous migration history are not automatically upgraded: startup rejects
+missing or changed applied migrations. Use a new empty database or migrate
+existing data separately before deploying this version.
+
+Do not edit or remove an applied migration; add another file for changes.
+Startup fails if an applied file is missing or its contents have changed.
+Scripts must not manage their own
+transactions or use statements that cannot run inside a transaction. The
+database user needs permission to create and modify the relevant objects.
+
+## Tests
+
+```powershell
+python -m pip install -e ".[dev]"
+python -m pytest
+```
+
+PostgreSQL integration tests connect to `DATABASE_URL`, create a unique temporary
+schema, and remove that schema afterward. The database user needs permission to
+create schemas. PostgreSQL must be running for the full suite.
+
+Tests are grouped under `tests/endpoints`, `tests/migrations`, and
+`tests/integration`. To run the API and migration unit tests without PostgreSQL:
+
+```powershell
+python -m pytest tests/endpoints tests/migrations
+```
+
+## Lint and format
+
+After installing the development dependencies above:
+
+```powershell
+python -m ruff check .
+python -m ruff format --check .
+```
+
+Run `python -m ruff format .` to format the code, or
+`python -m ruff check --fix .` to apply supported lint fixes.
