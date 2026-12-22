@@ -80,7 +80,79 @@ credentials also apply only when the admin is first created.
 
 This Keycloak configuration is for local development only. The realm file
 contains user credentials and a client secret; do not use them in production.
-Starting Keycloak does not enable authentication on the API.
+
+### API authentication
+
+All API endpoints require a Keycloak bearer access token for the `python-api`
+realm and the `python-rest-api` audience. `USER_ROLE` or
+`PROJECT_MANAGER_ROLE` permits reads; `PROJECT_MANAGER_ROLE` is required for
+creates, updates, and deletes. User and service-account tokens are supported.
+Missing or invalid tokens return `401`; insufficient roles return `403`. If
+Keycloak's signing keys cannot be reached, the API returns `503`.
+
+The API validates the token signature, issuer, audience, expiry, subject, and
+access-token type. Swagger and the OpenAPI schema remain public; use Swagger's
+**Authorize** button to enter an access token.
+
+Roles are configured on each endpoint with `require_roles`. The dependency
+accepts any one of the listed realm roles. For example:
+
+```python
+from fastapi import Depends
+from auth import require_roles
+
+@router.get(
+    "/example",
+    dependencies=[Depends(require_roles("USER_ROLE", "PROJECT_MANAGER_ROLE"))],
+)
+def example():
+    return {"message": "Hello"}
+```
+
+Token authentication applies globally, but role checks do not: add a
+`require_roles` dependency to every new endpoint.
+
+For a new Keycloak volume, the imported client already has the required `basic`
+scope and access-token audience mapper. If the realm was imported previously,
+Keycloak does not update it from the JSON file. In the Keycloak admin console:
+
+1. Select the `python-api` realm and the `python-rest-api` client.
+2. Under **Client scopes**, add `basic` as a default scope if it is absent.
+3. In the client's dedicated scope, add an **Audience** mapper with included
+   client audience `python-rest-api`, enabled for access tokens and disabled for
+   ID tokens.
+4. Assign the appropriate realm roles to users or to the client's service
+   account. Issue new tokens after changing scopes, mappers, or roles.
+
+Do not delete an existing Keycloak volume to apply these changes; it contains
+the current realm and users. Rebuild the API with `docker compose up --build -d`.
+
+For example, after assigning a realm role to the service account, obtain a
+local development token using its client secret from the Keycloak admin console:
+
+```powershell
+# Set KEYCLOAK_CLIENT_SECRET in the current environment first; keep it private.
+$body = @{
+    grant_type = 'client_credentials'
+    client_id = 'python-rest-api'
+    client_secret = $env:KEYCLOAK_CLIENT_SECRET
+    scope = 'openid'
+}
+$token = Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/realms/python-api/protocol/openid-connect/token' -Body $body
+$headers = @{ Authorization = "Bearer $($token.access_token)" }
+Invoke-RestMethod -Uri 'http://127.0.0.1:8000/projects' -Headers $headers
+```
+
+For user access, use an OAuth authorization-code flow with a suitably configured
+client and request the `openid` scope. Any client issuing tokens for this API
+must include the `python-rest-api` audience and the relevant realm roles.
+
+Outside Compose, `KEYCLOAK_ISSUER` defaults to
+`http://localhost:8080/realms/python-api`, `KEYCLOAK_JWKS_URL` defaults to that
+issuer's `/protocol/openid-connect/certs` endpoint, and `KEYCLOAK_AUDIENCE`
+defaults to `python-rest-api`. The issuer must exactly match the token's issuer;
+the JWKS URL must be reachable from the API process. Use HTTPS and a
+production-configured Keycloak outside local development.
 
 ## Run the API in a container
 
@@ -108,13 +180,16 @@ For example, the URL has the form
 special characters in the credentials. Do not use `127.0.0.1` inside the API
 container: it refers to the API container itself.
 
+Before running the API, also set `KEYCLOAK_ISSUER` to the exact token
+issuer and `KEYCLOAK_JWKS_URL` to a Keycloak URL reachable from the container.
+Attach Keycloak to the shared network if necessary.
+
 ```powershell
-podman run --rm --name projects-api --network projects-api-net -p 127.0.0.1:8001:8000 -e DATABASE_URL projects-api
+podman run --rm --name projects-api --network projects-api-net -p 127.0.0.1:8001:8000 -e DATABASE_URL -e KEYCLOAK_ISSUER -e KEYCLOAK_JWKS_URL projects-api
 ```
 
-Set the environment variable before running this command; `-e DATABASE_URL`
-passes its value without placing the password in the command. The API applies
-migrations at startup. Open http://127.0.0.1:8001/docs after it starts.
+The API applies migrations at startup. Open http://127.0.0.1:8001/docs after
+it starts.
 
 ## Endpoints
 

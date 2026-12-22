@@ -2,6 +2,7 @@
 !Dockerfile
 !pyproject.toml
 !main.py
+!auth.py
 !database/
 database/*
 !database/*.py

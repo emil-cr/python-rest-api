@@ -2,9 +2,10 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from auth import authenticate_request
 from database import connection as database
 from endpoints import projects, sprints, stories, tasks
 from services.projects import (
@@ -27,7 +28,11 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Projects API", lifespan=lifespan)
+app = FastAPI(
+    title="Projects API",
+    lifespan=lifespan,
+    dependencies=[Depends(authenticate_request)],
+)
 app.include_router(tasks.router)
 app.include_router(projects.router)
 app.include_router(sprints.router)

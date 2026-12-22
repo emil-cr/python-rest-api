@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Response, status
 from psycopg import Connection
 from psycopg.rows import DictRow
 
+from auth import require_roles
 from database import connection as database
 from services import sprints as service
 from services.sprints import Sprint, SprintInput, SprintUpdateInput
@@ -12,7 +13,12 @@ router = APIRouter(tags=["Sprints"])
 Database = Annotated[Connection[DictRow], Depends(database.get_connection)]
 
 
-@router.get("/sprints", response_model=list[Sprint], summary="List all sprints")
+@router.get(
+    "/sprints",
+    response_model=list[Sprint],
+    summary="List all sprints",
+    dependencies=[Depends(require_roles("USER_ROLE", "PROJECT_MANAGER_ROLE"))],
+)
 def list_sprints(connection: Database) -> list[Sprint]:
     """List all sprints ordered by ID."""
     return service.list_sprints(connection)
@@ -27,6 +33,7 @@ def list_sprints(connection: Database) -> list[Sprint]:
         404: {"description": "Project not found"},
         409: {"description": "Another sprint is active"},
     },
+    dependencies=[Depends(require_roles("PROJECT_MANAGER_ROLE"))],
 )
 def create_sprint(data: SprintInput, connection: Database) -> Sprint:
     """Create a two-week sprint assigned to an existing project."""
@@ -38,6 +45,7 @@ def create_sprint(data: SprintInput, connection: Database) -> Sprint:
     summary="Get a sprint by ID",
     response_model=Sprint,
     responses={404: {"description": "Sprint not found"}},
+    dependencies=[Depends(require_roles("USER_ROLE", "PROJECT_MANAGER_ROLE"))],
 )
 def get_sprint(sprint_id: int, connection: Database) -> Sprint:
     """Get a sprint by ID."""
@@ -54,6 +62,7 @@ def get_sprint(sprint_id: int, connection: Database) -> Sprint:
             "description": "Another sprint is active or this sprint has assigned stories"
         },
     },
+    dependencies=[Depends(require_roles("PROJECT_MANAGER_ROLE"))],
 )
 def update_sprint(
     sprint_id: int, data: SprintUpdateInput, connection: Database
@@ -70,6 +79,7 @@ def update_sprint(
         404: {"description": "Sprint not found"},
         409: {"description": "Sprint has assigned stories"},
     },
+    dependencies=[Depends(require_roles("PROJECT_MANAGER_ROLE"))],
 )
 def delete_sprint(sprint_id: int, connection: Database) -> Response:
     """Delete a sprint without assigned stories. A successful response has no body."""

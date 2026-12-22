@@ -6,9 +6,17 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from auth import authenticate_request
+from main import app
+
 
 @pytest.fixture
 def database(monkeypatch):
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        authenticate_request,
+        lambda: frozenset({"PROJECT_MANAGER_ROLE"}),
+    )
     url = os.environ.get("DATABASE_URL")
     if not url:
         pytest.fail("Set DATABASE_URL to a PostgreSQL database for integration tests")

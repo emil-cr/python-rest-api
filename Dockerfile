@@ -7,7 +7,7 @@ WORKDIR /app
 
 RUN apk upgrade --no-cache
 
-COPY pyproject.toml main.py ./
+COPY pyproject.toml main.py auth.py ./
 COPY endpoints/ ./endpoints/
 COPY services/ ./services/
 COPY database/ ./database/
