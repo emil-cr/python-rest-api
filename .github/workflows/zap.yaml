@@ -1,0 +1,154 @@
+name: ZAP API scan
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Passive API scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: zap-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate temporary credentials
+        id: credentials
+        run: |
+          postgres_password="$(openssl rand -hex 24)"
+          admin_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$postgres_password"
+          echo "::add-mask::$admin_password"
+          {
+            echo "POSTGRES_PASSWORD=$postgres_password"
+            echo "KEYCLOAK_ADMIN_PASSWORD=$admin_password"
+          } >> "$GITHUB_ENV"
+
+      - name: Start disposable API stack
+        run: |
+          docker compose up --build -d
+          for ((attempt = 0; attempt < 120; attempt++)); do
+            if curl -fsS http://127.0.0.1:8000/openapi.json >/dev/null 2>&1 &&
+               curl -fsS http://127.0.0.1:8080/realms/python-api/.well-known/openid-configuration >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API or Keycloak did not become ready" >&2
+          exit 1
+
+      - name: Run authenticated ZAP scan
+        id: zap
+        run: |
+          admin_token="$(curl -fsS \
+            -d 'grant_type=password' -d 'client_id=admin-cli' \
+            -d 'username=admin' --data-urlencode "password=$KEYCLOAK_ADMIN_PASSWORD" \
+            http://127.0.0.1:8080/realms/master/protocol/openid-connect/token |
+            jq -er '.access_token')"
+          echo "::add-mask::$admin_token"
+          admin_url="http://127.0.0.1:8080/admin/realms/python-api"
+          client_id="$(curl -fsS -H "Authorization: Bearer $admin_token" \
+            "$admin_url/clients?clientId=python-rest-api" |
+            jq -er 'if length == 1 then .[0].id else error("Expected one API client") end')"
+          service_user="$(curl -fsS -H "Authorization: Bearer $admin_token" \
+            "$admin_url/clients/$client_id/service-account-user" | jq -er '.id')"
+          role="$(curl -fsS -H "Authorization: Bearer $admin_token" \
+            "$admin_url/roles/PROJECT_MANAGER_ROLE" |
+            jq -ce 'select(.name == "PROJECT_MANAGER_ROLE") | [{id, name}]')"
+          curl -fsS -X POST -H "Authorization: Bearer $admin_token" \
+            -H 'Content-Type: application/json' --data "$role" \
+            "$admin_url/users/$service_user/role-mappings/realm" >/dev/null
+          client_secret="$(curl -fsS -H "Authorization: Bearer $admin_token" \
+            "$admin_url/clients/$client_id/client-secret" | jq -er '.value')"
+          echo "::add-mask::$client_secret"
+          api_token="$(curl -fsS -d 'grant_type=client_credentials' \
+            -d 'client_id=python-rest-api' --data-urlencode "client_secret=$client_secret" \
+            -d 'scope=openid' \
+            http://127.0.0.1:8080/realms/python-api/protocol/openid-connect/token |
+            jq -er '.access_token')"
+          echo "::add-mask::$api_token"
+          export ZAP_AUTH_HEADER_VALUE="Bearer $api_token"
+          export ZAP_AUTH_HEADER_SITE=api
+          curl -fsS -H "Authorization: $ZAP_AUTH_HEADER_VALUE" \
+            http://127.0.0.1:8000/projects >/dev/null
+
+          before="$(docker compose logs --no-color api | grep -cE '"GET /projects([?][^ ]*)? HTTP/[^"]+" 200' || true)"
+          network="$(docker inspect --format '{{range $name, $config := .NetworkSettings.Networks}}{{$name}}{{end}}' "$(docker compose ps -q api)")"
+          mkdir -p zap-reports
+          chmod 777 zap-reports
+          set +e
+          docker run --rm --network "$network" \
+            -v "$GITHUB_WORKSPACE/zap-reports:/zap/wrk:rw" \
+            -e ZAP_AUTH_HEADER_VALUE -e ZAP_AUTH_HEADER_SITE \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-api-scan.py -t http://api:8000/openapi.json -f openapi \
+            -O http://api:8000 -S -I -s -T 5 -r zap-report.html -J zap-report.json
+          scan_status=$?
+          set -e
+          if [ "$scan_status" -ne 0 ]; then
+            echo "ZAP scan failed with exit code $scan_status" >&2
+            exit "$scan_status"
+          fi
+          after="$(docker compose logs --no-color api | grep -cE '"GET /projects([?][^ ]*)? HTTP/[^"]+" 200' || true)"
+          if [ "$after" -le "$before" ]; then
+            echo "ZAP did not make an authenticated GET request to /projects" >&2
+            exit 1
+          fi
+
+      - name: Publish scan summary
+        if: always() && steps.zap.outcome != 'skipped'
+        env:
+          ZAP_OUTCOME: ${{ steps.zap.outcome }}
+        run: |
+          if [ ! -s zap-reports/zap-report.json ]; then
+            echo "## ZAP API scan" >> "$GITHUB_STEP_SUMMARY"
+            echo "Scan failed or did not produce a report; check the logs." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ "$ZAP_OUTCOME" != "success" ]; then
+            echo "**Scan failed; check the logs.**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          jq -r '
+            def cell: (. // "-") | tostring | gsub("[\r\n]+"; " ") | gsub("\\|"; "\\|");
+            if (.site | type) != "array" or (.site | length) == 0 then
+              error("ZAP report is missing sites")
+            elif any(.site[]; (.alerts | type) != "array") then
+              error("ZAP report is missing alerts")
+            else . end |
+            "## ZAP passive API scan\n",
+            "| Risk | Alert | Reported instances | Rule |",
+            "| --- | --- | --- | --- |",
+            (
+              [.site[].alerts[] |
+                [.riskdesc, .alert, (.instances | length), .pluginid] |
+                map(cell) | "| " + join(" | ") + " |"
+              ] |
+              if length > 0 then .[] else "| No findings | | | |" end
+            )
+          ' zap-reports/zap-report.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ZAP reports
+        if: always() && steps.zap.outcome != 'skipped' && hashFiles('zap-reports/zap-report.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zap-api-reports
+          path: zap-reports/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove disposable stack
+        if: always() && steps.credentials.outcome == 'success'
+        run: docker compose down --volumes --remove-orphans

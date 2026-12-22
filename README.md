@@ -154,6 +154,20 @@ defaults to `python-rest-api`. The issuer must exactly match the token's issuer;
 the JWKS URL must be reachable from the API process. Use HTTPS and a
 production-configured Keycloak outside local development.
 
+### ZAP API scan
+
+The ZAP GitHub Actions workflow starts a disposable Compose stack and runs a
+passive, authenticated OpenAPI scan. It generates temporary credentials and
+assigns the test service account `PROJECT_MANAGER_ROLE`; no GitHub secrets are
+needed. Open the workflow run's job summary for the findings table, or download
+the `zap-api-reports` artifact for the HTML and JSON reports. Artifacts expire
+after seven days and may contain sensitive request or response data.
+
+The scan runs on pushes and pull requests to `main`, and can also be started
+manually. ZAP warnings are reported without failing the job; setup,
+authentication, or scanner errors fail it. A passive scan is not a substitute
+for authorization tests or a complete security assessment.
+
 ## Run the API in a container
 
 Build the image using Podman (or replace `podman` with `docker`):
