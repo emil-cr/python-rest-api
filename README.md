@@ -94,6 +94,11 @@ The API validates the token signature, issuer, audience, expiry, subject, and
 access-token type. Swagger and the OpenAPI schema remain public; use Swagger's
 **Authorize** button to enter an access token.
 
+Responses include `X-Content-Type-Options: nosniff` and
+`Cross-Origin-Resource-Policy: same-origin`. Browsers block cross-origin
+`no-cors` loads of these resources; normal server-to-server requests are not
+affected.
+
 Roles are configured on each endpoint with `require_roles`. The dependency
 accepts any one of the listed realm roles. For example:
 

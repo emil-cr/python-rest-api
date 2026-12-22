@@ -4,6 +4,8 @@ from typing import Any
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
+from starlette.types import Message, Receive, Scope, Send
 
 from auth import authenticate_request
 from database import connection as database
@@ -22,13 +24,26 @@ from services.tasks import TaskNotFound
 load_dotenv()
 
 
+class SecurityHeadersFastAPI(FastAPI):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Wrap the error middleware as well, so unhandled 500 responses are covered.
+        async def send_with_security_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["Cross-Origin-Resource-Policy"] = "same-origin"
+            await send(message)
+
+        await super().__call__(scope, receive, send_with_security_headers)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     database.initialize_database()
     yield
 
 
-app = FastAPI(
+app = SecurityHeadersFastAPI(
     title="Projects API",
     lifespan=lifespan,
     dependencies=[Depends(authenticate_request)],

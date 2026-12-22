@@ -197,3 +197,34 @@ def test_openapi_and_swagger_remain_public_and_document_bearer_auth(client):
     schema = client.get("/openapi.json").json()
     assert schema["components"]["securitySchemes"]["HTTPBearer"]["scheme"] == "bearer"
     assert schema["paths"]["/projects"]["get"]["security"] == [{"HTTPBearer": []}]
+
+
+def test_security_headers_on_success_and_handled_errors(client, signing_key):
+    reader = {"Authorization": f"Bearer {make_token(signing_key, ['USER_ROLE'])}"}
+    responses = (
+        (client.get("/docs"), 200),
+        (client.get("/openapi.json"), 200),
+        (client.get("/projects", headers=reader), 200),
+        (client.get("/projects"), 401),
+        (client.post("/projects", headers=reader, json={}), 403),
+        (client.get("/projects/not-an-id", headers=reader), 422),
+        (client.get("/not-found"), 404),
+    )
+    for response, expected_status in responses:
+        assert response.status_code == expected_status
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["cross-origin-resource-policy"] == "same-origin"
+
+
+def test_security_headers_on_unhandled_server_error(client, monkeypatch, signing_key):
+    def broken_connection():
+        raise RuntimeError("Database unavailable")
+
+    monkeypatch.setitem(app.dependency_overrides, get_connection, broken_connection)
+    token = make_token(signing_key, ["USER_ROLE"])
+    response = TestClient(app, raise_server_exceptions=False).get(
+        "/projects", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert response.status_code == 500
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cross-origin-resource-policy"] == "same-origin"
