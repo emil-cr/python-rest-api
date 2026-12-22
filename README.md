@@ -7,15 +7,17 @@ A FastAPI starter backed by PostgreSQL. projects persist in a Podman volume.
 Requires Python 3.10 or later and a running Podman machine.
 
 Create a local `.env` file if one does not already exist. Keep it private: it
-contains the database password and is excluded from Git.
+contains database and Keycloak admin passwords and is excluded from Git.
 
 ```powershell
 if (Test-Path .env) { throw ".env already exists; preserve your existing credentials" }
 $bytes = New-Object byte[] 32
+$adminBytes = New-Object byte[] 32
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+try { $rng.GetBytes($bytes); $rng.GetBytes($adminBytes) } finally { $rng.Dispose() }
 $password = [Convert]::ToBase64String($bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=')
-$envFile = projectsPOSTGRES_USER=projects`nPOSTGRES_PASSWORD=$password`nPOSTGRES_DB=tasks`nDATABASE_URL=postgresql://projects:${password}@127.0.0.1:54329/projects`n"
+$adminPassword = [Convert]::ToBase64String($adminBytes).Replace('+', '-').Replace('/', '_').TrimEnd('=')
+$envFile = "POSTGRES_USER=projects`nPOSTGRES_PASSWORD=$password`nPOSTGRES_DB=projects`nDATABASE_URL=postgresql://projects:${password}@127.0.0.1:54329/projects`nKEYCLOAK_ADMIN_PASSWORD=$adminPassword`n"
 [System.IO.File]::WriteAllText((Join-Path (Get-Location) '.env'), $envFile, (New-Object System.Text.UTF8Encoding $false))
 ```
 
@@ -46,6 +48,39 @@ already in use, pass `--port 8001` to Uvicorn and adjust the URLs below.
 Open http://127.0.0.1:8000/docs for Swagger UI, where you can explore and try
 the API. FastAPI also serves the OpenAPI schema at
 http://127.0.0.1:8000/openapi.json.
+
+## Run with Docker Compose
+
+Create `.env` using the instructions above. If you already have `.env`, add a
+separate strong `KEYCLOAK_ADMIN_PASSWORD` to it. Then build and start the services:
+
+```powershell
+docker compose up --build -d
+docker compose logs -f api
+```
+
+The API starts after PostgreSQL is ready and applies migrations at startup.
+Open http://127.0.0.1:8000/docs. Set `API_PORT` in `.env` to use a different
+host port. Compose uses its own persistent PostgreSQL volume; it does not reuse
+the volume from the standalone container. PostgreSQL is accessible to the API
+on the Compose network but is not published to the host.
+
+Stop the services with `docker compose down`. The database volume is retained;
+keep it and `.env` together because changing the password does not update an
+existing database. Compose supplies its own database connection settings, so
+the host-specific `DATABASE_URL` in `.env` is not used by the API container.
+
+Keycloak runs in development mode at http://127.0.0.1:8080, with its admin
+username defaulting to `admin`. Set `KEYCLOAK_ADMIN_USERNAME` or `KEYCLOAK_PORT`
+in `.env` to change those defaults. It imports the `python-api` realm from
+`keycloak/realm.json` on first startup and stores its development database in
+a separate persistent volume. Existing realms are not overwritten on restart;
+editing the JSON does not update an already imported realm. Bootstrap admin
+credentials also apply only when the admin is first created.
+
+This Keycloak configuration is for local development only. The realm file
+contains user credentials and a client secret; do not use them in production.
+Starting Keycloak does not enable authentication on the API.
 
 ## Run the API in a container
 
